@@ -1,0 +1,65 @@
+name: Release SebFull to GitHub Releases
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Extract version from tag
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Publish single-file release
+        shell: pwsh
+        run: |
+          dotnet publish SebFull.csproj -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:Version=${{ steps.meta.outputs.version }} -o ./dist
+
+      - name: Generate latest.json
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ github.ref_name }}"
+          $exe = Get-ChildItem ./dist/*.exe | Select-Object -First 1
+          if (-not $exe) { throw "No .exe found in ./dist" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $obj = @{
+            version     = $ver
+            url         = "https://github.com/${{ github.repository }}/releases/download/$tag/$($exe.Name)"
+            sha256      = $hash
+            notes       = "SebFull release v$ver"
+            publishedAt = (Get-Date).ToUniversalTime().ToString("o")
+          }
+          $obj | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 ./dist/latest.json
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $exe = Get-ChildItem ./dist/*.exe | Select-Object -First 1
+          gh release create $tag $exe.FullName ./dist/latest.json `
+            --title "SebFull $tag" `
+            --notes "Auto-built release $tag" `
+            --clobber
